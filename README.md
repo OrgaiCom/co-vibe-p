@@ -1,4 +1,4 @@
-# 🤖⚡ Ｃ Ｏ - Ｖ Ｉ Ｂ Ｅ - P ⚡🤖  α version
+# 🤖⚡ Ｃ Ｏ - Ｖ Ｉ Ｂ Ｅ - P ⚡🤖  開発中 version
 ※ P は Pythonista の P
 
 <!-- about -->
