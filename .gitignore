@@ -32,8 +32,3 @@ Thumbs.db
 # API keys
 api_keys*
 *.key
-
-# Local planning / agent workspace docs (not committed)
-plans/
-tasks/
-AGENTS.md
