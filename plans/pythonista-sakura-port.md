@@ -127,7 +127,7 @@ pythonista/
   co-vibe-gui.py              # Pythonista上で実行するGUIエントリ（co-vibe.pyと同フォルダに置く）
   README-pythonista.md        # 導入手順・StaSh手順・実機チェックリスト
 tests/                        # sakura / pythonista guard / sandbox のテスト追加
-plans/  tasks/  AGENTS.md     # ローカル作業用（.gitignore対象、コミットしない）
+plans/  tasks/  AGENTS.md     # リポジトリ管理対象の作業用ドキュメント
 
 # Pythonista上での配置（スクリプトと同じフォルダ）
 <script_dir>/

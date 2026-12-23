@@ -1,7 +1,7 @@
 # Tasks: Pythonista + さくらのAI Engine 移植
 
 対応するプラン: `plans/pythonista-sakura-port.md`
-完了したらチェックを入れる。`plans/`・`tasks/`・`AGENTS.md` はローカル専用（`.gitignore` 対象）なのでコミットしない。
+完了したらチェックを入れる。`plans/`・`tasks/`・`AGENTS.md` はリポジトリ管理対象の作業ドキュメントなので、変更は適切なコミットに含める。
 
 ## Step 0: 実機プローブ（ブロッカー検証）
 
