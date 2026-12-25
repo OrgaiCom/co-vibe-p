@@ -14,27 +14,35 @@
 
 ## Step 1: Sakuraプロバイダ追加（`co-vibe.py`）
 
-- [ ] `Config` に `sakura_api_key` / `sakura_base_url` を追加
-- [ ] `.env` 読込・configファイル読込・環境変数読込に `SAKURA_API_KEY` を追加（Pythonista時はスクリプトと同じフォルダの `.env` のみを読むよう限定）
-- [ ] `MultiProviderClient.PROVIDER_ENDPOINTS["sakura"]` に `https://api.ai.sakura.ad.jp/v1` を追加
-- [ ] `PROVIDER_KEY_ENVS["sakura"] = "SAKURA_API_KEY"` を追加
-- [ ] モデル登録: 既定 `gpt-oss-120b`（131072文脈）、strong候補 `preview/Kimi-K2.7-Code`（262144文脈）、必要に応じて他のtool call対応モデル
-- [ ] `_has_key`・モデル解決（tier/*_PROVIDERS/*_CONTEXT_SIZES）・起動バナー表示にsakuraを追加
-- [ ] `max_tokens` クランプ（4,096–32,000）と `finish_reason=length` 時の警告を追加
-- [ ] `.env.example` に `SAKURA_API_KEY` を追記
-- [ ] 単体テスト追加（モックでsakuraプロバイダのモデル解決・リクエスト先URL・認証ヘッダーを確認）
-- [ ] `python3 -m pytest tests/ -q` で既存テストの回帰がないことを確認
+- [x] `Config` に `sakura_api_key` / `sakura_base_url` を追加
+- [x] `.env` 読込・configファイル読込・環境変数読込に `SAKURA_API_KEY` を追加（Pythonista時はスクリプトと同じフォルダの `.env` のみを読むよう限定）
+- [x] `MultiProviderClient.PROVIDER_ENDPOINTS["sakura"]` に `https://api.ai.sakura.ad.jp/v1` を追加
+- [x] `PROVIDER_KEY_ENVS["sakura"] = "SAKURA_API_KEY"` を追加
+- [x] モデル登録: 既定 `gpt-oss-120b`（131072文脈）、strong候補 `preview/Kimi-K2.7-Code`（262144文脈）、必要に応じて他のtool call対応モデル
+- [x] `_has_key`・モデル解決（tier/*_PROVIDERS/*_CONTEXT_SIZES）・起動バナー表示にsakuraを追加
+- [x] `max_tokens` クランプ（4,096–32,000）と `finish_reason=length` 時の警告を追加
+- [x] `.env.example` に `SAKURA_API_KEY` を追記
+- [x] 単体テスト追加（モックでsakuraプロバイダのモデル解決・リクエスト先URL・認証ヘッダーを確認）→ `tests/test_sakura_pythonista.py`
+- [x] `python3 -m pytest tests/ -q` で既存テストの回帰がないことを確認（900 passed）
 
 ## Step 2: Pythonistaガード＋サンドボックス基盤（`co-vibe.py`）
 
-- [ ] Pythonista判定ヘルパーを追加（`ui` import可否＋環境変数による上書き）
-- [ ] import時の `signal.signal` 設定（118–119行、10228行付近）を例外で囲む
-- [ ] `sys.stdout.isatty()` 直接呼び出しを安全化（181行、308行、7993行など）
-- [ ] Pythonista時はOllama自動検出をスキップ
-- [ ] 作業ルート `WORKSPACE_ROOT = <スクリプトフォルダ>/co-vibe-work` を定数化し、無ければ作成。作業ディレクトリ（cwd）をそこに固定
-- [ ] 設定・セッション・履歴・権限ファイルの保存先を `co-vibe-work/.co-vibe/` に変更（Pythonista時）
-- [ ] パスガード用共通ヘルパーを実装（`realpath` 解決。`co-vibe-work/` 外・`.env`・`.co-vibe/`・スクリプト本体へのパスを拒否し、拒否理由をモデルへ返せる形にする）
-- [ ] 単体テスト追加（Pythonista判定を強制した場合にツール除外・パス解決・サンドボックス拒否が期待どおりであること）
+- [x] Pythonista判定ヘルパーを追加（`ui` import可否＋環境変数による上書き）→ `_is_pythonista()`（`CO_VIBE_PYTHONISTA=1/0` で上書き）
+- [x] import時の `signal.signal` 設定（118–119行、10228行付近）を例外で囲む
+- [x] `sys.stdout.isatty()` 直接呼び出しを安全化（181行、308行、7993行など）→ `_stdout_isatty()` / `_stdin_isatty()`
+- [x] Pythonista時はOllama自動検出をスキップ
+- [x] 作業ルート `WORKSPACE_ROOT = <スクリプトフォルダ>/co-vibe-work` を定数化し、無ければ作成。作業ディレクトリ（cwd）をそこに固定 → `_workspace_root()`＋`Config.load()` で chdir 固定
+- [x] 設定・セッション・履歴・権限ファイルの保存先を `co-vibe-work/.co-vibe/` に変更（Pythonista時）
+- [x] パスガード用共通ヘルパーを実装（`realpath` 解決。`co-vibe-work/` 外・`.env`・`.co-vibe/`・スクリプト本体へのパスを拒否し、拒否理由をモデルへ返せる形にする）→ `sandbox_check()`（デスクトップは透過）
+- [x] 単体テスト追加（Pythonista判定を強制した場合にツール除外・パス解決・サンドボックス拒否が期待どおりであること）→ `tests/test_sakura_pythonista.py`
+- [x] Step 0 用プローブスクリプトを配置 → `pythonista/probe-pythonista.py`
+
+### Step 1/2 進捗メモ（2026-12-25）
+
+- `co-vibe.py`: Sakuraプロバイダ（モデル2種・endpoint・キー読込・max_tokensクランプ・length警告・base_url上書き）、Pythonista互換ヘルパー（`_is_pythonista`/`_stdout_isatty`/`_stdin_isatty`/`_script_dir`/`_workspace_root`/`sandbox_check`）、signal/isatty安全化、Pythonista時の Config パス・cwd 固定・Ollamaスキップを実装。
+- テスト: `tests/test_sakura_pythonista.py` 新規34件。全体 900 passed。
+- Python 3.10 構文チェック（`ast.parse(feature_version=(3,10))`）: `co-vibe.py` / `pythonista/probe-pythonista.py` とも OK。
+- 未実施（実機必須）: Step 0/3/4/5/6 の実機項目。Step 4 のツール配線（sandbox_check の全ツール適用）は Step 0 結果待ち。
 
 ## Step 3: GUIチャット（ツールなし）
 

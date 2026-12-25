@@ -115,8 +115,116 @@ def _signal_cleanup_handler(signum, frame):
     signal.signal(signum, signal.SIG_DFL)
     os.kill(os.getpid(), signum)
 
-signal.signal(signal.SIGTERM, _signal_cleanup_handler)
-signal.signal(signal.SIGHUP, _signal_cleanup_handler)
+for _sig in (signal.SIGTERM, signal.SIGHUP):
+    try:
+        signal.signal(_sig, _signal_cleanup_handler)
+    except (ValueError, OSError, AttributeError, RuntimeError):
+        pass  # Restricted environments (e.g. Pythonista/iOS) may not allow this
+
+
+# ════════════════════════════════════════════════════════════════════════════════
+# Pythonista (iOS) compatibility
+# ════════════════════════════════════════════════════════════════════════════════
+
+_PYTHONISTA = None  # cached auto-detection result
+
+
+def _is_pythonista():
+    """True when running inside Pythonista on iOS.
+
+    Auto-detected by importing the ``ui`` module; overridable with the
+    CO_VIBE_PYTHONISTA environment variable ("1" forces on, anything else
+    forces off) for testing.
+    """
+    env = os.environ.get("CO_VIBE_PYTHONISTA")
+    if env is not None:
+        return env == "1"
+    global _PYTHONISTA
+    if _PYTHONISTA is None:
+        try:
+            import ui  # noqa: F401 — presence check only
+            _PYTHONISTA = True
+        except ImportError:
+            _PYTHONISTA = False
+    return _PYTHONISTA
+
+
+def _stdout_isatty():
+    """sys.stdout.isatty() that never raises (Pythonista stdout may lack it)."""
+    try:
+        return bool(sys.stdout.isatty())
+    except Exception:
+        return False
+
+
+def _stdin_isatty():
+    """sys.stdin.isatty() that never raises (Pythonista stdin may lack it)."""
+    try:
+        return bool(sys.stdin.isatty())
+    except Exception:
+        return False
+
+
+def _script_dir():
+    """Directory containing this script (co-vibe.py)."""
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+def _workspace_root():
+    """Agent workspace root: <script_dir>/co-vibe-work.
+
+    On Pythonista this is the ONLY directory agents/tools may access.
+    Created on demand by Config._ensure_dirs().
+    """
+    return os.path.join(_script_dir(), "co-vibe-work")
+
+
+def sandbox_check(path):
+    """Resolve *path* against the Pythonista sandbox and validate access.
+
+    Returns ``(resolved_path, None)`` when allowed, or ``(None, reason)``
+    when denied.  Denial reasons are safe to show the model verbatim.
+
+    Denied:
+      - anything outside ``<script_dir>/co-vibe-work`` after realpath /
+        symlink resolution (includes ``..`` traversal and absolute paths)
+      - any file named ``.env`` (even inside the workspace)
+      - ``co-vibe-work/.co-vibe/`` internal agent data
+      - the script bodies (co-vibe.py / co-vibe-gui.py live in the script
+        dir, which is outside the workspace)
+
+    This is an in-app control, not an OS-level jail: StaSh runs in the same
+    process, so string validation can still be bypassed.  Permission prompts
+    remain the primary defense (see plans/pythonista-sakura-port.md).
+
+    On desktop (_is_pythonista() == False) this is a no-op passthrough:
+    the path is returned unchanged with reason None.
+    """
+    if not _is_pythonista():
+        return path, None
+
+    root = os.path.realpath(_workspace_root())
+    try:
+        if os.path.isabs(path):
+            resolved = os.path.realpath(path)
+        else:
+            resolved = os.path.realpath(os.path.join(root, path))
+    except (OSError, ValueError):
+        return None, "path could not be resolved"
+
+    # 1. must stay inside the workspace
+    if resolved != root and not resolved.startswith(root + os.sep):
+        return None, "outside the workspace (co-vibe-work/)"
+    # 2. .env is never accessible, even inside the workspace
+    #    (iOS filesystems are case-insensitive → compare lowercased)
+    if os.path.basename(resolved).lower() == ".env":
+        return None, ".env files are not accessible"
+    # 3. internal agent data (sessions, history, permissions)
+    internal = os.path.join(root, ".co-vibe")
+    if resolved == internal or resolved.startswith(internal + os.sep):
+        return None, "internal agent data (.co-vibe/) is not accessible"
+    return resolved, None
+
 
 __version__ = "1.4.0"
 
@@ -178,7 +286,7 @@ if os.name == "nt":
         pass  # Windows VT processing is optional; non-critical on failure
 
 # Disable colors if not a terminal, NO_COLOR is set, or TERM=dumb
-if (not sys.stdout.isatty()
+if (not _stdout_isatty()
         or os.environ.get("NO_COLOR") is not None
         or os.environ.get("TERM") == "dumb"):
     C.disable()
@@ -305,7 +413,7 @@ class ScrollRegion:
         if os.environ.get("VIBE_NO_SCROLL") == "1":
             return False
         # Must be a TTY
-        if not sys.stdout.isatty() or not sys.stdin.isatty():
+        if not _stdout_isatty() or not _stdin_isatty():
             return False
         # Skip Windows (DECSTBM support is unreliable on conhost/WT)
         if os.name == "nt":
@@ -493,7 +601,7 @@ def _debug_scroll_region(tui):
 
     print(f"\n  {_c51}{C.BOLD}━━ Scroll Region Diagnostics ━━{_rst}")
 
-    is_tty = sys.stdout.isatty() and sys.stdin.isatty()
+    is_tty = _stdout_isatty() and _stdin_isatty()
     term = os.environ.get("TERM", "(not set)")
     no_scroll = os.environ.get("VIBE_NO_SCROLL", "0")
     try:
@@ -617,7 +725,7 @@ class InputMonitor:
 
     def start(self):
         """Begin monitoring stdin for ESC key in a daemon thread."""
-        if not HAS_TERMIOS or not sys.stdin.isatty():
+        if not HAS_TERMIOS or not _stdin_isatty():
             return
         self._pressed.clear()
         self._stop_event.clear()
@@ -741,12 +849,23 @@ class Config:
         self.anthropic_api_key = ""
         self.openai_api_key = ""
         self.groq_api_key = ""
+        # Sakura AI Engine (OpenAI-compatible API, Japan)
+        self.sakura_api_key = ""
+        self.sakura_base_url = "https://api.ai.sakura.ad.jp/v1"
         # Ollama (local LLM provider — no API key needed)
         self.ollama_base_url = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434")
         self.ollama_enabled = False  # auto-detected during _auto_detect_model
 
         # Paths
-        if os.name == "nt":
+        if _is_pythonista():
+            # Pythonista sandbox: keep all internal data under
+            # <script_dir>/co-vibe-work/.co-vibe/ (no ~/.config, no ~/.local)
+            _internal = os.path.join(_workspace_root(), ".co-vibe")
+            self.config_dir = _internal
+            self.state_dir = _internal
+            self._old_config_dir = _internal
+            self._old_state_dir = _internal
+        elif os.name == "nt":
             appdata = os.environ.get("LOCALAPPDATA",
                                      os.path.join(os.path.expanduser("~"), "AppData", "Local"))
             self.config_dir = os.path.join(appdata, "co-vibe")
@@ -773,6 +892,14 @@ class Config:
         self._auto_detect_model()
         self._validate_settings()
         self._ensure_dirs()
+        if _is_pythonista():
+            # Sandbox: pin the working directory to the workspace root
+            _ws = _workspace_root()
+            self.cwd = _ws
+            try:
+                os.chdir(_ws)
+            except OSError:
+                pass
         return self
 
     def _load_dotenv(self):
@@ -780,10 +907,15 @@ class Config:
         if os.environ.get("CO_VIBE_NO_DOTENV") == "1":
             return
         # Check multiple possible .env locations
-        candidates = [
-            os.path.join(os.path.expanduser("~"), ".local", "lib", "co-vibe", ".env"),
-            os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"),
-        ]
+        script_env = os.path.join(_script_dir(), ".env")
+        if _is_pythonista():
+            # Pythonista: only the .env next to the script (no home-dir lookup)
+            candidates = [script_env]
+        else:
+            candidates = [
+                os.path.join(os.path.expanduser("~"), ".local", "lib", "co-vibe", ".env"),
+                script_env,
+            ]
         for env_path in candidates:
             if not os.path.isfile(env_path) or os.path.islink(env_path):
                 continue
@@ -806,6 +938,8 @@ class Config:
                             self.openai_api_key = val
                         elif key == "GROQ_API_KEY":
                             self.groq_api_key = val
+                        elif key == "SAKURA_API_KEY":
+                            self.sakura_api_key = val
                         elif key == "CO_VIBE_STRATEGY":
                             self.strategy = val
                         elif key == "CO_VIBE_MODEL":
@@ -863,6 +997,8 @@ class Config:
                         self.openai_api_key = val
                     elif key == "GROQ_API_KEY" and val:
                         self.groq_api_key = val
+                    elif key == "SAKURA_API_KEY" and val:
+                        self.sakura_api_key = val
                     elif key == "OLLAMA_BASE_URL" and val:
                         self.ollama_base_url = val
                     elif key == "MAX_TOKENS" and val:
@@ -891,6 +1027,8 @@ class Config:
             self.openai_api_key = os.environ["OPENAI_API_KEY"]
         if os.environ.get("GROQ_API_KEY"):
             self.groq_api_key = os.environ["GROQ_API_KEY"]
+        if os.environ.get("SAKURA_API_KEY"):
+            self.sakura_api_key = os.environ["SAKURA_API_KEY"]
         if os.environ.get("OLLAMA_BASE_URL"):
             self.ollama_base_url = os.environ["OLLAMA_BASE_URL"]
         if os.environ.get("CO_VIBE_STRATEGY"):
@@ -919,7 +1057,7 @@ class Config:
                 argv.append(a)
         parser = argparse.ArgumentParser(
             prog="co-vibe",
-            description="Multi-Provider AI Coding Agent (Anthropic / OpenAI / Groq / Ollama)",
+            description="Multi-Provider AI Coding Agent (Anthropic / OpenAI / Groq / Sakura / Ollama)",
         )
         parser.add_argument("-p", "--prompt", help="One-shot prompt (non-interactive)")
         parser.add_argument("-m", "--model", help="Model name (e.g. claude-sonnet-4-6, gpt-5.2)")
@@ -982,6 +1120,9 @@ class Config:
         "meta-llama/llama-4-scout-17b-16e-instruct": 131072,
         "deepseek-r1-distill-llama-70b": 131072,
         "qwen/qwen3-32b": 131072,
+        # Sakura AI Engine (OpenAI-compatible)
+        "gpt-oss-120b": 131072,
+        "preview/Kimi-K2.7-Code": 262144,
         # Ollama (local) — context depends on user's num_ctx setting, defaults conservative
         "qwen2.5-coder:32b": 32768,
         "qwen2.5-coder:7b": 32768,
@@ -997,9 +1138,10 @@ class Config:
     #   CO_VIBE_MODEL_STRONG, CO_VIBE_MODEL_BALANCED, CO_VIBE_MODEL_FAST
     TIER_DEFAULTS = {
         "strong":   ["claude-opus-4-6", "gpt-5.2-pro", "gpt-5.2", "o3", "deepseek-r1-distill-llama-70b",
-                      "qwen2.5-coder:32b", "llama3.3:70b"],
+                      "qwen2.5-coder:32b", "llama3.3:70b", "preview/Kimi-K2.7-Code"],
         "balanced": ["claude-sonnet-4-6", "gpt-5.2-chat-latest", "gpt-4.1", "llama-3.3-70b-versatile",
-                      "meta-llama/llama-4-scout-17b-16e-instruct", "deepseek-coder-v2:16b", "qwen3:32b"],
+                      "meta-llama/llama-4-scout-17b-16e-instruct", "deepseek-coder-v2:16b", "qwen3:32b",
+                      "gpt-oss-120b"],
         "fast":     ["claude-haiku-4-5-20251001", "gpt-5-main-mini", "gpt-5-thinking-nano",
                       "llama-3.1-8b-instant", "qwen/qwen3-32b", "qwen2.5-coder:7b", "codellama:34b"],
     }
@@ -1030,6 +1172,9 @@ class Config:
         "meta-llama/llama-4-scout-17b-16e-instruct": "groq",
         "deepseek-r1-distill-llama-70b": "groq",
         "qwen/qwen3-32b": "groq",
+        # Sakura AI Engine
+        "gpt-oss-120b": "sakura",
+        "preview/Kimi-K2.7-Code": "sakura",
         # Ollama (local)
         "qwen2.5-coder:32b": "ollama",
         "qwen2.5-coder:7b": "ollama",
@@ -1041,6 +1186,11 @@ class Config:
 
     def _detect_ollama(self):
         """Auto-detect Ollama at configured base URL. Fast (2s timeout)."""
+        # Pythonista: no local Ollama possible — skip the network probe
+        if _is_pythonista():
+            self.ollama_enabled = False
+            self._ollama_models = []
+            return False
         # Allow disabling Ollama detection (for testing or explicit preference)
         if os.environ.get("CO_VIBE_NO_OLLAMA") == "1":
             self.ollama_enabled = False
@@ -1114,6 +1264,8 @@ class Config:
         if provider == "openai" and self.openai_api_key:
             return True
         if provider == "groq" and self.groq_api_key:
+            return True
+        if provider == "sakura" and self.sakura_api_key:
             return True
         if provider == "ollama" and self.ollama_enabled:
             return True
@@ -1459,6 +1611,9 @@ class MultiProviderClient:
         ("openai",    "gpt-5-thinking-nano",                  "fast",     128000),
         ("groq",      "qwen/qwen3-32b",              "fast",     131072),
         ("groq",      "llama-3.1-8b-instant",        "fast",     131072),
+        # Sakura AI Engine (OpenAI-compatible) — tool-call capable models only
+        ("sakura",    "preview/Kimi-K2.7-Code",       "strong",   262144),
+        ("sakura",    "gpt-oss-120b",                 "balanced", 131072),
         # Ollama (local) — auto-detected, OpenAI-compatible API
         ("ollama",    "qwen2.5-coder:32b",           "strong",   32768),
         ("ollama",    "llama3.3:70b",                "strong",   32768),
@@ -1472,6 +1627,7 @@ class MultiProviderClient:
         "anthropic": "https://api.anthropic.com",
         "openai":    "https://api.openai.com/v1",
         "groq":      "https://api.groq.com/openai/v1",
+        "sakura":    "https://api.ai.sakura.ad.jp/v1",
         "ollama":    "http://localhost:11434/v1",  # overridden by config
     }
 
@@ -1479,6 +1635,7 @@ class MultiProviderClient:
         "anthropic": "ANTHROPIC_API_KEY",
         "openai":    "OPENAI_API_KEY",
         "groq":      "GROQ_API_KEY",
+        "sakura":    "SAKURA_API_KEY",
         # Ollama has no API key — uses dummy "ollama" token
     }
 
@@ -1508,11 +1665,18 @@ class MultiProviderClient:
             "anthropic": getattr(config, "anthropic_api_key", ""),
             "openai": getattr(config, "openai_api_key", ""),
             "groq": getattr(config, "groq_api_key", ""),
+            "sakura": getattr(config, "sakura_api_key", ""),
         }
         for provider, env_var in self.PROVIDER_KEY_ENVS.items():
             key = _config_keys.get(provider, "") or os.environ.get(env_var, "")
             if key and len(key) > 5:
                 self._api_keys[provider] = key
+
+        # Sakura: allow base URL override from config (same shape as ollama)
+        _sakura_url = getattr(config, "sakura_base_url", "")
+        if _sakura_url and "sakura" in self._api_keys:
+            self.PROVIDER_ENDPOINTS = dict(self.PROVIDER_ENDPOINTS)  # avoid mutating class
+            self.PROVIDER_ENDPOINTS["sakura"] = _sakura_url.rstrip("/")
 
         # Ollama: no API key needed, use auto-detected status from Config
         if getattr(config, "ollama_enabled", False):
@@ -1669,7 +1833,7 @@ class MultiProviderClient:
 
         raise RuntimeError(
             "No AI providers configured. Set at least one of: "
-            "ANTHROPIC_API_KEY, OPENAI_API_KEY, GROQ_API_KEY"
+            "ANTHROPIC_API_KEY, OPENAI_API_KEY, GROQ_API_KEY, SAKURA_API_KEY"
         )
 
     def _mark_provider_unhealthy(self, provider, reason=""):
@@ -2175,7 +2339,7 @@ class MultiProviderClient:
     # ── OpenAI-compatible API (OpenAI, Groq) ────────────────────────────────
 
     def _chat_openai_compat(self, provider, model_id, messages, tools, stream):
-        """Call OpenAI-compatible API (OpenAI, Groq, or Ollama).
+        """Call OpenAI-compatible API (OpenAI, Groq, Sakura, or Ollama).
 
         Streaming: yields OpenAI-format chunk dicts (native format).
         Non-streaming: returns OpenAI-format response dict (native format).
@@ -2184,10 +2348,16 @@ class MultiProviderClient:
         endpoint = self.PROVIDER_ENDPOINTS[provider]
         url = f"{endpoint}/chat/completions"
 
+        max_tokens = self.max_tokens
+        if provider == "sakura":
+            # Sakura reasoning models count thinking tokens toward max_tokens;
+            # official guidance: 4,096–32,000 (smaller values can yield null content)
+            max_tokens = max(4096, min(max_tokens, 32000))
+
         payload = {
             "model": model_id,
             "messages": messages,
-            "max_tokens": self.max_tokens,
+            "max_tokens": max_tokens,
             "temperature": self.temperature,
             "stream": stream,
         }
@@ -2212,9 +2382,14 @@ class MultiProviderClient:
 
         if stream:
             resp = self._http_request(url, body, headers, stream=True)
-            return self._iter_openai_sse(resp)
+            chunks = self._iter_openai_sse(resp)
+            if provider == "sakura":
+                chunks = self._iter_warn_length(chunks)
+            return chunks
         else:
             data = self._http_request(url, body, headers, stream=False)
+            if provider == "sakura":
+                self._warn_if_length(data)
             if self.debug:
                 usage = data.get("usage", {})
                 _p_tok = usage.get('prompt_tokens', 0)
@@ -2225,6 +2400,40 @@ class MultiProviderClient:
                 print(f"{C.DIM}[debug] Response: prompt={_p_tok} "
                       f"completion={_c_tok}{_ratio_warn}{C.RESET}", file=sys.stderr)
             return data
+
+    def _iter_warn_length(self, chunks):
+        """Pass through SSE chunks, warning once if finish_reason=length.
+
+        Sakura reasoning models spend max_tokens on thinking tokens, so
+        truncation can leave ``content`` empty or incomplete.
+        """
+        warned = False
+        for chunk in chunks:
+            if not warned:
+                try:
+                    fr = chunk["choices"][0].get("finish_reason")
+                except (KeyError, IndexError, TypeError, AttributeError):
+                    fr = None
+                if fr == "length":
+                    warned = True
+                    self._warn_length_truncated()
+            yield chunk
+
+    def _warn_if_length(self, data):
+        """Non-streaming variant of _iter_warn_length (parsed response dict)."""
+        try:
+            fr = data["choices"][0].get("finish_reason")
+        except (KeyError, IndexError, TypeError, AttributeError):
+            fr = None
+        if fr == "length":
+            self._warn_length_truncated()
+
+    @staticmethod
+    def _warn_length_truncated():
+        print(f"{C.YELLOW}Warning: response truncated (finish_reason=length). "
+              f"Reasoning models count thinking tokens toward max_tokens — "
+              f"raise max_tokens (4096–32000) or simplify the prompt.{C.RESET}",
+              file=sys.stderr)
 
     def _iter_openai_sse(self, resp):
         """Parse OpenAI SSE stream — yields chunk dicts (already in OpenAI format)."""
@@ -7990,7 +8199,7 @@ class TUI:
         self.config = config
         self._spinner_stop = threading.Event()  # C3: thread-safe Event
         self._spinner_thread = None
-        self.is_interactive = sys.stdin.isatty() and sys.stdout.isatty()
+        self.is_interactive = _stdin_isatty() and _stdout_isatty()
         self._is_cjk = self._detect_cjk_locale()
         self.scroll_region = ScrollRegion()
         try:
@@ -8082,6 +8291,8 @@ class TUI:
             _providers.append("OpenAI")
         if config.groq_api_key:
             _providers.append("Groq")
+        if getattr(config, "sakura_api_key", ""):
+            _providers.append("Sakura")
         _prov_str = " + ".join(_providers) if _providers else "No API keys"
         print(f"  {_ansi(chr(27)+'[38;5;87m')}v{__version__}{C.RESET}  "
               f"{C.DIM}// {_prov_str} • Strategy: {config.strategy}{C.RESET}")
@@ -10225,11 +10436,17 @@ def main():
         for ev in events:
             ev.set()
         raise KeyboardInterrupt
-    signal.signal(signal.SIGINT, signal_handler)
+    try:
+        signal.signal(signal.SIGINT, signal_handler)
+    except (ValueError, OSError, AttributeError, RuntimeError):
+        pass  # Pythonista/iOS: signal handling may be restricted
 
     # Handle terminal resize — update scroll region
     if hasattr(signal, 'SIGWINCH'):
-        signal.signal(signal.SIGWINCH, lambda s, f: tui.scroll_region.resize())
+        try:
+            signal.signal(signal.SIGWINCH, lambda s, f: tui.scroll_region.resize())
+        except (ValueError, OSError, AttributeError, RuntimeError):
+            pass
 
     # Helper: show last user message from session for "welcome back"
     def _show_resume_info(label, msgs, pct, messages_list):
@@ -10857,6 +11074,8 @@ def main():
                         _providers.append("OpenAI")
                     if config.groq_api_key:
                         _providers.append("Groq")
+                    if getattr(config, "sakura_api_key", ""):
+                        _providers.append("Sakura")
                     if config.ollama_enabled:
                         _n_models = len(getattr(config, '_ollama_models', []))
                         _providers.append(f"Ollama ({_n_models} models)")

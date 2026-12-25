@@ -49,6 +49,7 @@ def _make_client(**overrides):
         "ANTHROPIC_API_KEY": "",
         "OPENAI_API_KEY": "",
         "GROQ_API_KEY": "",
+        "SAKURA_API_KEY": "",
         "CO_VIBE_STRATEGY": "",
     }
     with patch.dict(os.environ, env_patch, clear=False):
@@ -973,7 +974,7 @@ class TestConstants(unittest.TestCase):
         for entry in MultiProviderClient.MODELS:
             self.assertEqual(len(entry), 4)
             provider, model_id, tier, ctx = entry
-            self.assertIn(provider, ("anthropic", "openai", "groq", "ollama"))
+            self.assertIn(provider, ("anthropic", "openai", "groq", "sakura", "ollama"))
             self.assertIsInstance(model_id, str)
             self.assertIn(tier, ("strong", "balanced", "fast", "cheap"))
             self.assertIsInstance(ctx, int)
