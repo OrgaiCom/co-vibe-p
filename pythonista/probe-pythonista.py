@@ -47,7 +47,7 @@ def main():
         def _capture(s):
             out.append(s)
 
-        # 一般的な试形: 出力をコールバック/ファイルにリダイレクト
+        # 一般的な試行: 出力をコールバック/ファイルにリダイレクト
         stash.execute("echo hello")  # AttributeError なら実行 API 名が違う
         return f"execute('echo hello') out={out!r}"
 
